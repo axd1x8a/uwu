@@ -311,9 +311,12 @@ unsafe fn replace_and_stutter_sse(rng: &mut XorShift32, in_bytes: &[u8], mut len
     let bit5 = _mm_set1_epi8(0b0010_0000);
     let splat_backtick = _mm_set1_epi8(b'`' as i8);
     let splat_open_brace = _mm_set1_epi8(b'{' as i8);
+    let splat_at = _mm_set1_epi8(b'@' as i8);
+    let splat_left_brace = _mm_set1_epi8(b'[' as i8);
     let splat_l = _mm_set1_epi8(b'l' as i8);
     let splat_r = _mm_set1_epi8(b'r' as i8);
-    let splat_w = _mm_set1_epi8(b'w' as i8);
+    let splat_w_lower = _mm_set1_epi8(b'w' as i8);
+    let splat_w_upper = _mm_set1_epi8(b'W' as i8);
     let splat_space = _mm_set1_epi8(b' ' as i8);
     let splat_tab = _mm_set1_epi8(b'\t' as i8);
     let splat_newline = _mm_set1_epi8(b'\n' as i8);
@@ -322,14 +325,39 @@ unsafe fn replace_and_stutter_sse(rng: &mut XorShift32, in_bytes: &[u8], mut len
     let iter_len = round_up16(len);
 
     for i in (0..iter_len).step_by(16) {
-        // replace 'l' and 'r' with 'w'
         let vec = _mm_loadu_si128(in_ptr.add(i) as *const __m128i);
-        let vec_but_lower = _mm_or_si128(vec, bit5);
-        let alpha_mask = _mm_and_si128(_mm_cmpgt_epi8(vec_but_lower, splat_backtick), _mm_cmpgt_epi8(splat_open_brace, vec_but_lower));
-        let replace_mask = _mm_or_si128(_mm_cmpeq_epi8(vec_but_lower, splat_l), _mm_cmpeq_epi8(vec_but_lower, splat_r));
-        let replaced = _mm_blendv_epi8(vec_but_lower, splat_w, replace_mask);
-        // make sure only alphabetical characters are lowercased and replaced
-        let mut res = _mm_blendv_epi8(vec, replaced, alpha_mask);
+        let lower_vec = _mm_or_si128(vec, bit5);
+
+        // detect lowercase letters (a-z)
+        let lower_alpha_mask = _mm_and_si128(
+            _mm_cmpgt_epi8(lower_vec, splat_backtick),
+            _mm_cmpgt_epi8(splat_open_brace, lower_vec)
+        );
+        // detect uppercase letters (A-Z)
+        let upper_alpha_mask = _mm_and_si128(
+            _mm_cmpgt_epi8(vec, splat_at),
+            _mm_cmpgt_epi8(splat_left_brace, vec)
+        );
+        // combined alpha mask for any letter
+        let alpha_mask = _mm_or_si128(lower_alpha_mask, upper_alpha_mask);
+
+        // case-insensitive detection of 'l' or 'r'
+        let replace_mask = _mm_or_si128(
+            _mm_cmpeq_epi8(lower_vec, splat_l),
+            _mm_cmpeq_epi8(lower_vec, splat_r)
+        );
+
+        // determine if the character is uppercase (bit5 is 0 for uppercase)
+        let upper_replace_mask = _mm_and_si128(
+            replace_mask,
+            _mm_cmpeq_epi8(_mm_and_si128(vec, bit5), _mm_setzero_si128())
+        );
+
+        // choose replacement value: 'w' for lowercase, 'W' for uppercase
+        let replace_value = _mm_blendv_epi8(splat_w_lower, splat_w_upper, upper_replace_mask);
+
+        // apply replacements only where replace_mask is true
+        let mut res = _mm_blendv_epi8(vec, replace_value, replace_mask);
 
         // sometimes, add a stutter if there is a space, tab, or newline followed by any letter
         let space_mask = _mm_or_si128(
@@ -374,13 +402,25 @@ mod tests {
         let s = "Hey, I think I really love you. Do you want a headpat?";
         let res_bytes = uwuify_sse(s.as_bytes(), &mut temp_bytes1, &mut temp_bytes2);
         let res = str::from_utf8(res_bytes).unwrap();
-        assert_eq!(res, "hey, (ꈍᴗꈍ) i think i weawwy wuv you. ^•ﻌ•^ do y-you want a headpat?");
+        assert_eq!(res, "Hey, (ꈍᴗꈍ) I think I weawwy wuv you. ^•ﻌ•^ Do y-you want a headpat?");
     }
 
     #[test]
     fn test_uwuify_str_sse() {
         let s = "Hey, I think I really love you. Do you want a headpat?";
         let res = uwuify_str_sse(s);
-        assert_eq!(res, "hey, (ꈍᴗꈍ) i think i weawwy wuv you. ^•ﻌ•^ do y-you want a headpat?");
+        assert_eq!(res, "Hey, (ꈍᴗꈍ) I think I weawwy wuv you. ^•ﻌ•^ Do y-you want a headpat?");
+    }
+
+    #[test]
+    fn test_case_preservation() {
+        let mut temp_bytes1 = [0u8; 1024];
+        let mut temp_bytes2 = [0u8; 1024];
+
+        let s = "HELlo WOrLD";
+        let res_bytes = uwuify_sse(s.as_bytes(), &mut temp_bytes1, &mut temp_bytes2);
+        let res = str::from_utf8(res_bytes).unwrap();
+        // 'L' -> 'W', 'R' -> 'W', so "HELLO" -> "HEWWO", "WORLD" -> "WOWWD"
+        assert_eq!(res, "HEWwo WOwWD");
     }
 }
