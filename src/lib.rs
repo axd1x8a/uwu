@@ -95,8 +95,15 @@ pub fn uwuify_sse<'a>(bytes: &[u8], temp_bytes1: &'a mut [u8], temp_bytes2: &'a 
         pad_zeros(temp_bytes2, len);
         len = replace_and_stutter_sse(&mut rng, temp_bytes2, len, temp_bytes1);
         pad_zeros(temp_bytes1, len);
-        len = emoji_sse(&mut rng, temp_bytes1, len, temp_bytes2);
-        &temp_bytes2[..len]
+        #[cfg(not(feature = "no-emoji"))]
+        {
+            len = emoji_sse(&mut rng, temp_bytes1, len, temp_bytes2);
+        }
+        #[cfg(feature = "no-emoji")]
+        let final_slice = &temp_bytes1[..len];
+        #[cfg(not(feature = "no-emoji"))]
+        let final_slice = &temp_bytes2[..len];
+        final_slice
     }
 }
 
@@ -137,7 +144,9 @@ const fn str_to_bytes(s: &str) -> A {
 }
 
 // this lookup table needs to be power of two sized
+#[cfg(all(not(feature = "ascii-only"), not(feature = "no-emoji")))]
 const LUT_SIZE: usize = 32;
+#[cfg(all(not(feature = "ascii-only"), not(feature = "no-emoji")))]
 static LUT: [A; LUT_SIZE] = [
     str_to_bytes(" rawr x3"),
     str_to_bytes(" OwO"),
@@ -173,6 +182,29 @@ static LUT: [A; LUT_SIZE] = [
     str_to_bytes(" (✿oωo)")
 ];
 
+#[cfg(all(feature = "ascii-only", not(feature = "no-emoji")))]
+static LUT_SIZE: usize = 16;
+#[cfg(all(feature = "ascii-only", not(feature = "no-emoji")))]
+static LUT: [A; LUT_SIZE] = [
+    str_to_bytes(" rawr x3"),
+    str_to_bytes(" OwO"),
+    str_to_bytes(" UwU"),
+    str_to_bytes(" o.O"),
+    str_to_bytes(" -.-"),
+    str_to_bytes(" >w<"),
+    str_to_bytes(" :3"),
+    str_to_bytes(" :3"), // important enough to have twice
+    str_to_bytes(" XD"),
+    str_to_bytes(" nyaa~~"),
+    str_to_bytes(" mya"),
+    str_to_bytes(" >_<"),
+    str_to_bytes(" rawr"),
+    str_to_bytes(" ^^"),
+    str_to_bytes(" ^^;;"),
+    str_to_bytes(" T^T"),
+];
+
+
 const fn bytes_len(b: &[u8]) -> usize {
     let mut len = 0;
 
@@ -183,6 +215,7 @@ const fn bytes_len(b: &[u8]) -> usize {
     len
 }
 
+#[cfg(not(feature = "no-emoji"))]
 const fn get_len(a: &[A]) -> [usize; LUT_SIZE] {
     let mut res = [0usize; LUT_SIZE];
     let mut i = 0;
@@ -195,9 +228,11 @@ const fn get_len(a: &[A]) -> [usize; LUT_SIZE] {
     res
 }
 
+#[cfg(not(feature = "no-emoji"))]
 static LUT_LEN: [usize; LUT_SIZE] = get_len(&LUT);
 
 #[target_feature(enable = "sse4.1")]
+#[cfg(not(feature = "no-emoji"))]
 unsafe fn emoji_sse(rng: &mut XorShift32, in_bytes: &[u8], mut len: usize, out_bytes: &mut [u8]) -> usize {
     let in_ptr = in_bytes.as_ptr();
     let mut out_ptr = out_bytes.as_mut_ptr();
@@ -210,7 +245,7 @@ unsafe fn emoji_sse(rng: &mut XorShift32, in_bytes: &[u8], mut len: usize, out_b
     let splat_newline = _mm_set1_epi8(b'\n' as i8);
     let indexes = _mm_set_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
 
-    let lut_bits = LUT.len().trailing_zeros() as u32;
+    let lut_bits = LUT.len().trailing_zeros();
 
     let iter_len = round_up16(len);
 
@@ -402,14 +437,24 @@ mod tests {
         let s = "Hey, I think I really love you. Do you want a headpat?";
         let res_bytes = uwuify_sse(s.as_bytes(), &mut temp_bytes1, &mut temp_bytes2);
         let res = str::from_utf8(res_bytes).unwrap();
+        #[cfg(all(not(feature = "ascii-only"), not(feature = "no-emoji")))]
         assert_eq!(res, "Hey, (ꈍᴗꈍ) I think I weawwy wuv you. ^•ﻌ•^ Do y-you want a headpat?");
+        #[cfg(all(feature = "ascii-only", not(feature = "no-emoji")))]
+        assert_eq!(res, "Hey, :3 I think I weawwy wuv you. ^^ Do y-you want a headpat?");
+        #[cfg(feature = "no-emoji")]
+        assert_eq!(res, "Hey, I think I weawwy wuv you. Do y-you want a headpat?");
     }
 
     #[test]
     fn test_uwuify_str_sse() {
         let s = "Hey, I think I really love you. Do you want a headpat?";
         let res = uwuify_str_sse(s);
+        #[cfg(all(not(feature = "ascii-only"), not(feature = "no-emoji")))]
         assert_eq!(res, "Hey, (ꈍᴗꈍ) I think I weawwy wuv you. ^•ﻌ•^ Do y-you want a headpat?");
+        #[cfg(all(feature = "ascii-only", not(feature = "no-emoji")))]
+        assert_eq!(res, "Hey, :3 I think I weawwy wuv you. ^^ Do y-you want a headpat?");
+        #[cfg(feature = "no-emoji")]
+        assert_eq!(res, "Hey, I think I weawwy wuv you. Do y-you want a headpat?");
     }
 
     #[test]
